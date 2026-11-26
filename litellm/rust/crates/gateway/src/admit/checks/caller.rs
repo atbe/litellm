@@ -6,12 +6,14 @@ use super::{Admit, Authentication, Reason, Refused, head::TEAM_HEADER};
 
 /// Each caller the core hands back is matched by name, with no catch-all, so a caller the native
 /// host learns to serve does not compile here until it is named native or not. A credential the
-/// core did not authenticate is over the error's name. A JWT is checked against its scope mappings
-/// only for the model the request names, which the core is not handed before the body is read.
+/// core did not authenticate is over the error's name, which for a JWT includes every decision
+/// that reads the model, since the core is not handed one before the body is read. A key a JWT
+/// maps to takes the key path, so its scope mappings are refused here.
 /// With a customer claim mapped, Python resolves the customer a verified JWT names after auth, and
 /// applies that customer's budgets and models, which the native app does not.
 /// Only the JWT path reads the team header, and Python code after auth reads it beside a key, so a
-/// key that sends one stays with Python, a key a JWT maps to included.
+/// key that sends one stays with Python, a key a JWT maps to included. A JWT whose caller belongs
+/// to a team or names a user stays with Python too, since the native spend log charges neither yet.
 pub(super) fn caller(
     admit: &Admit,
     request: &Parts,
@@ -39,7 +41,14 @@ pub(super) fn caller(
             } => team_header()
                 .or_else(scope_mappings)
                 .or_else(|| customer_claims(admit)),
-            Credential::Jwt { .. } => scope_mappings().or_else(|| customer_claims(admit)),
+            Credential::Jwt { .. } => customer_claims(admit).or_else(|| {
+                let holder = &caller.affiliation.holder;
+                let charged = holder
+                    .team()
+                    .map(|_| "team")
+                    .or_else(|| holder.user().map(|_| "user"))?;
+                Some(Reason::new(Refused::Credential, charged))
+            }),
         },
         Err(error) => Some(Reason::new(
             Refused::Credential,
@@ -91,10 +100,14 @@ fn maps_customer_claims(general: &GeneralSettings) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use litellm_config::Config;
+    use axum::http::Request;
+    use litellm_config::{Config, LitellmRole};
+    use litellm_gateway_auth::Authenticated;
+    use litellm_gateway_auth_core::{Affiliation, Caller, Holder, JwtActor, JwtStamp, Named, Team};
     use rstest::rstest;
 
     use super::*;
+    use crate::host::NativeRows;
 
     #[rstest]
     #[case::no_customer_claim("    team_id_jwt_field: team\n", false)]
@@ -111,5 +124,50 @@ mod tests {
         let config = Config::from_yaml(&yaml).unwrap();
 
         assert_eq!(maps_customer_claims(&config.general_settings), maps);
+    }
+
+    fn user() -> Named<litellm_gateway_auth_core::record::UserRecord> {
+        Named::Unstored("user-1".to_owned())
+    }
+
+    fn team() -> Team<NativeRows> {
+        Team::Unstored("team-1".to_owned())
+    }
+
+    #[rstest]
+    #[case::nobody(Holder::Nobody, None)]
+    #[case::a_user(Holder::User(user()), Some("user"))]
+    #[case::a_team(Holder::Team(team()), Some("team"))]
+    #[case::a_member(Holder::Member { user: user(), team: team(), membership: None }, Some("team"))]
+    fn a_jwt_stays_with_python_while_what_it_is_charged_to_is_not_charged_natively(
+        #[case] holder: Holder<NativeRows>,
+        #[case] over: Option<&str>,
+    ) {
+        let config = Config::from_yaml("general_settings:\n  master_key: gateway-key\n").unwrap();
+        let request = Request::builder().body(()).unwrap().into_parts().0;
+        let authentication: Authentication = Ok(Authenticated::from(Caller {
+            credential: Credential::Jwt {
+                jwt: JwtStamp {
+                    claims: serde_json::Map::new(),
+                    user_email: None,
+                },
+                actor: JwtActor::User {
+                    role: LitellmRole::InternalUser,
+                },
+            },
+            affiliation: Affiliation {
+                holder,
+                org: None,
+                project: None,
+            },
+            end_user: None,
+        }));
+
+        let reason = caller(&Admit::over(&config, vec![]), &request, &authentication);
+
+        assert_eq!(
+            reason.map(|reason| reason.over.to_string()).as_deref(),
+            over
+        );
     }
 }

@@ -571,7 +571,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        AgentIdentityFailure, BudgetExceeded, ErrorType, KeyHash, PublicDenial, RbacDenial,
+        AgentIdentityFailure, BudgetExceeded, ErrorType, KeyHash, Model, PublicDenial, RbacDenial,
         TeamDenial, VerifyDenial,
         authn::{
             jwt::{MappedKey, NO_MAPPING_SENTINEL, PROXY_ADMIN_SENTINEL},
@@ -621,6 +621,7 @@ mod tests {
         JwtRequest {
             route,
             method: Some(&POST),
+            model: Model::Named(None),
             ..JwtRequest::default()
         }
     }
@@ -1931,7 +1932,7 @@ mod tests {
             ..config()
         });
         let request = JwtRequest {
-            model: Some(model),
+            model: Model::Named(Some(model)),
             ..request(CHAT)
         };
         let identity = authorize_with(&host, request, &settings, None).await;
@@ -1942,6 +1943,29 @@ mod tests {
             expected.as_ref().map(|user| *user)
         );
         assert_eq!(calls(&host), expected_calls);
+    }
+
+    #[tokio::test]
+    async fn enforced_scope_mappings_decline_a_model_the_host_has_not_read() {
+        let host = host(json!({"sub": "u1", "scope": "read"}));
+        let settings = settings(JwtAuthSettings {
+            enforce_scope_based_access: true,
+            scope_mappings: Some(Box::new([ScopeMapping {
+                scope: "read".to_owned(),
+                models: Some(Box::new(["gpt-a".to_owned()])),
+                routes: None,
+            }])),
+            ..config()
+        });
+        let request = JwtRequest {
+            model: Model::Unread,
+            ..request(CHAT)
+        };
+        let identity = authorize_with(&host, request, &settings, None).await;
+        assert_eq!(
+            identity.map(|identity| identity.user_id),
+            Err(Error::HostDeclined)
+        );
     }
 
     #[rstest]

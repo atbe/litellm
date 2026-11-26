@@ -1,0 +1,39 @@
+# With a claim that lists teams, the core picks the one that may call the model the request names,
+# which the gateway authenticates before it reads. So a JWT listing any team goes to Python, even
+# when none of them exists, where Python refuses it for naming a model no team of its reaches.
+enterprise: true
+
+config:
+  model_list:
+    - model_name: claude
+      litellm_params:
+        model: anthropic/claude-haiku-5-5
+        api_key: provider-key
+  general_settings:
+    master_key: gateway-key
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      team_ids_jwt_field: groups
+
+teams:
+  team-1: {models: [claude]}
+
+requests:
+  - name: a JWT listing a team that exists
+    jwt: {claims: {sub: user-123, groups: [team-1]}}
+    body: {model: claude, max_tokens: 16, messages: []}
+    expect: python
+    reason: credential
+    over: not_native
+
+  - name: a JWT listing only a team that does not exist
+    jwt: {claims: {sub: user-123, groups: [team-gone]}}
+    body: {model: claude, max_tokens: 16, messages: []}
+    expect: python
+    reason: credential
+    over: not_native
+
+  - name: a JWT listing no team
+    jwt: {claims: {sub: user-123}}
+    body: {model: claude, max_tokens: 16, messages: []}
+    expect: rust

@@ -188,9 +188,14 @@ impl RoutePolicy<'_> {
         if caller.kind == CallerKind::ManagedAgent(AgentMode::Autonomous) {
             return Ok(());
         }
-        check_rbac_role(caller.rbac_role, target.model, target.route, self.jwt)?;
-        if let Some(mappings) = self.jwt.enforced_scope_mappings() {
-            check_scope_based_access(mappings, &caller.scopes, target.model)?;
+        let mappings = self.jwt.enforced_scope_mappings();
+        let model = match self.jwt.config.enforce_rbac || mappings.is_some() {
+            true => target.model.read()?,
+            false => None,
+        };
+        check_rbac_role(caller.rbac_role, model, target.route, self.jwt)?;
+        if let Some(mappings) = mappings {
+            check_scope_based_access(mappings, &caller.scopes, model)?;
         }
         if caller.kind == CallerKind::ProxyAdmin {
             check_admin_route(target.route, self.jwt)?;
@@ -230,7 +235,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        authn::key::KeySettings, routes::passthrough::ForwardedRoutes, test_support::route_groups,
+        Model, authn::key::KeySettings, routes::passthrough::ForwardedRoutes,
+        test_support::route_groups,
     };
 
     fn defaults() -> JwtSettings {
@@ -418,7 +424,7 @@ mod tests {
         let target = Target {
             route,
             method: None,
-            model: None,
+            model: Model::Named(None),
             forwarded_routes: ForwardedRoutes::default(),
             auth_enforced_pass_through,
         };
